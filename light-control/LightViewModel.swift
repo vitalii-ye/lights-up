@@ -40,6 +40,54 @@ final class LightViewModel {
         }
     }
 
+    // MARK: - Built-in effects
+
+    let animation = AnimationSettings()
+
+    /// Which of the controller's 120 built-in effects is running.
+    ///
+    /// Sending this puts the light into animation mode; assigning `color` afterwards
+    /// sends `1E` and puts it back to static. Last write wins — that's the hardware's
+    /// own behaviour, so neither control is gated on the other.
+    var animationEffect: Int = AnimationSettings.minEffect {
+        didSet {
+            guard !isSeeding, animationEffect != oldValue else { return }
+            animation.setEffect(animationEffect)
+            device.send(.mode(UInt8(animationEffect)))
+        }
+    }
+
+    /// 0...1, mapped to 0...255 for the device.
+    var animationSpeed: Double = 0.5 {
+        didSet {
+            guard !isSeeding, animationSpeed != oldValue else { return }
+            animation.setSpeed(animationSpeed)
+            device.send(.speed(Self.byte(from: animationSpeed)))
+        }
+    }
+
+    /// Wraps at both ends — the effect list is cyclic, so stepping past 120 lands on 1.
+    func stepEffect(by delta: Int) {
+        let span = AnimationSettings.maxEffect - AnimationSettings.minEffect + 1
+        let zeroBased = animationEffect - AnimationSettings.minEffect + delta
+        animationEffect = ((zeroBased % span) + span) % span + AnimationSettings.minEffect
+    }
+
+    // MARK: - Presets
+
+    let presets = PresetPalette()
+
+    /// While true, tapping a swatch reassigns it instead of applying it.
+    var isEditingPresets = false
+
+    /// Applying a preset changes colour only — brightness stays where the user left it.
+    func applyPreset(at index: Int) {
+        guard presets.colors.indices.contains(index) else { return }
+        // Assigning `color` is the whole propagation path: its didSet sends the
+        // command, and the view's onChange(of: color) flushes it.
+        color = presets.colors[index]
+    }
+
     // MARK: - Derived connection state
 
     var connectionState: SP110EDevice.ConnectionState {
@@ -114,6 +162,8 @@ final class LightViewModel {
     }
 
     func showPicker() {
+        // Don't leave edit mode armed behind the picker.
+        isEditingPresets = false
         isPickerRequested = true
         device.startScan()
     }
@@ -154,6 +204,10 @@ final class LightViewModel {
 
     init(device: SP110EDevice) {
         self.device = device
+        // Restore the last-used effect without firing the didSets — there is no
+        // connection yet, and these are only a placeholder until the device answers.
+        animationEffect = animation.effect
+        animationSpeed = animation.speed
     }
 
     func start() {
@@ -176,13 +230,11 @@ final class LightViewModel {
         isSeeding = true
         isOn = state.isOn
         brightness = Double(state.brightness) / 255.0
-        color = Color(
-            .sRGB,
-            red: Double(state.red) / 255.0,
-            green: Double(state.green) / 255.0,
-            blue: Double(state.blue) / 255.0,
-            opacity: 1.0
-        )
+        color = Self.color(fromRed: state.red, green: state.green, blue: state.blue)
+        // A device sitting in static mode reports preset 0, which is outside the
+        // selectable range — clamp rather than showing a number the user can't pick.
+        animationEffect = AnimationSettings.clampEffect(Int(state.preset))
+        animationSpeed = Double(state.speed) / 255.0
         isSeeding = false
     }
 
@@ -204,6 +256,18 @@ final class LightViewModel {
             byte(from: Double(srgb.redComponent)),
             byte(from: Double(srgb.greenComponent)),
             byte(from: Double(srgb.blueComponent))
+        )
+    }
+
+    /// The inverse of `rgbComponents(from:)` — the two form the round trip used
+    /// both for seeding from the device and for decoding stored presets.
+    static func color(fromRed red: UInt8, green: UInt8, blue: UInt8) -> Color {
+        Color(
+            .sRGB,
+            red: Double(red) / 255.0,
+            green: Double(green) / 255.0,
+            blue: Double(blue) / 255.0,
+            opacity: 1.0
         )
     }
 }

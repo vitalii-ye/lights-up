@@ -40,6 +40,9 @@ struct MenuBarPanel: View {
         .onChange(of: viewModel.color) { _, _ in
             viewModel.commitInteraction()
         }
+        .onChange(of: viewModel.animationEffect) { _, _ in
+            viewModel.commitInteraction()
+        }
     }
 
     // MARK: - Connected controls (v1, visually unchanged)
@@ -61,7 +64,11 @@ struct MenuBarPanel: View {
             ColorPicker("Color", selection: $viewModel.color, supportsOpacity: false)
                 .disabled(!viewModel.isOn)
 
-            // 3. Brightness.
+            // 3. Saved colours.
+            presetRow
+                .disabled(!viewModel.isOn)
+
+            // 4. Brightness.
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Brightness")
@@ -82,7 +89,12 @@ struct MenuBarPanel: View {
             }
             .disabled(!viewModel.isOn)
 
-            // 4. Unobtrusive way back to the picker.
+            // 5. Built-in effects — collapsed by default, the panel stays a colour picker
+            //    unless the user goes looking.
+            advancedSection
+                .disabled(!viewModel.isOn)
+
+            // 6. Unobtrusive way back to the picker.
             Button("Change device…") {
                 viewModel.showPicker()
             }
@@ -90,6 +102,171 @@ struct MenuBarPanel: View {
             .foregroundStyle(.secondary)
             .font(.footnote)
         }
+    }
+
+    // MARK: - Built-in effects
+
+    /// Purely view-local: nothing persists whether the section was left open.
+    @State private var isAdvancedExpanded = false
+    /// The field's in-progress text. Kept separate from the model so a half-typed
+    /// "1" on the way to "120" never reaches the device.
+    @State private var effectText = ""
+    @FocusState private var isEffectFieldFocused: Bool
+
+    private var advancedSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                isAdvancedExpanded.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isAdvancedExpanded ? "chevron.down" : "chevron.right")
+                    Text("Advanced")
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .font(.footnote)
+
+            if isAdvancedExpanded {
+                effectRow
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Speed")
+                        Spacer()
+                        Text("\(Int((viewModel.animationSpeed * 100).rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .font(.subheadline)
+
+                    Slider(
+                        value: $viewModel.animationSpeed,
+                        in: 0...1,
+                        onEditingChanged: { editing in
+                            if !editing { viewModel.commitInteraction() }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private var effectRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Effect")
+                Spacer()
+                Text("\(AnimationSettings.minEffect)–\(AnimationSettings.maxEffect)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .font(.subheadline)
+
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.stepEffect(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .help("Previous effect")
+
+                TextField("", text: $effectText)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.center)
+                    .monospacedDigit()
+                    .frame(width: 56)
+                    // Return commits. Clicking away commits too — don't rely on
+                    // onSubmit for that, it isn't guaranteed to fire on focus loss.
+                    .focused($isEffectFieldFocused)
+                    .onSubmit { commitEffectText() }
+                    .onChange(of: isEffectFieldFocused) { _, focused in
+                        if !focused { commitEffectText() }
+                    }
+
+                Button {
+                    viewModel.stepEffect(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .help("Next effect")
+
+                Spacer()
+            }
+        }
+        // Steps and device seeding both move the model; the field follows.
+        .onChange(of: viewModel.animationEffect) { _, newValue in
+            effectText = String(newValue)
+        }
+        .onAppear { effectText = String(viewModel.animationEffect) }
+    }
+
+    /// Anything unparseable or out of range reverts to the current effect rather than
+    /// silently sending a clamped number the user didn't ask for.
+    private func commitEffectText() {
+        guard let typed = Int(effectText.trimmingCharacters(in: .whitespaces)),
+              (AnimationSettings.minEffect...AnimationSettings.maxEffect).contains(typed) else {
+            effectText = String(viewModel.animationEffect)
+            return
+        }
+        viewModel.animationEffect = typed
+    }
+
+    // MARK: - Presets
+
+    private var presetRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Presets")
+                Spacer()
+                Button(viewModel.isEditingPresets ? "Done" : "Edit") {
+                    viewModel.isEditingPresets.toggle()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .font(.footnote)
+            }
+            .font(.subheadline)
+
+            HStack(spacing: 8) {
+                ForEach(0..<PresetPalette.slotCount, id: \.self) { index in
+                    if viewModel.isEditingPresets {
+                        // The bare well IS the swatch, and clicking it opens the
+                        // native wheel for this slot only — no custom wheel needed.
+                        ColorPicker(
+                            "",
+                            selection: presetBinding(at: index),
+                            supportsOpacity: false
+                        )
+                        .labelsHidden()
+                    } else {
+                        Button {
+                            viewModel.applyPreset(at: index)
+                        } label: {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(viewModel.presets.colors[index])
+                                .frame(height: 26)
+                                .overlay(
+                                    // Keeps near-white swatches visible against the panel.
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .strokeBorder(.secondary.opacity(0.35), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Apply this colour")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes straight to the palette — editing a swatch never touches
+    /// `viewModel.color`, so it sends nothing to the device.
+    private func presetBinding(at index: Int) -> Binding<Color> {
+        Binding(
+            get: { viewModel.presets.colors[index] },
+            set: { viewModel.presets.setColor($0, at: index) }
+        )
     }
 }
 
